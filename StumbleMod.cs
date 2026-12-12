@@ -34,7 +34,7 @@ namespace Stumble
 
         public StumbleMod() : base("Stumble") { }
 
-        public override string GetVersion() => "0.3.0.0";
+        public override string GetVersion() => "0.4.0.0";
 
         // ---- Lifecycle -----------------------------------------------------
 
@@ -111,7 +111,11 @@ namespace Stumble
             _settings.Validate();
         }
 
-        public StumbleSettings OnSaveGlobal() => _settings;
+        public StumbleSettings OnSaveGlobal()
+        {
+            _settings.SettingsVersion = StumbleSettings.CurrentSettingsVersion;
+            return _settings;
+        }
 
         // ---- Starting a trip or a slip --------------------------------------
 
@@ -156,7 +160,7 @@ namespace Stumble
             // A dash along the ground just finished: one roll for a stumble.
             if (groundDashJustEnded && CanTripAfterDash(hc))
             {
-                if (Random.value < _settings.DashTripChance()) StartTrip(hc);
+                if (Random.value < _settings.DashTripChance()) StartTrip(hc, afterDash: true);
                 return;
             }
 
@@ -262,7 +266,7 @@ namespace Stumble
             return body != null && Mathf.Abs(body.velocity.x) > 0.1f;
         }
 
-        private void StartTrip(HeroController hc)
+        private void StartTrip(HeroController hc, bool afterDash = false)
         {
             tk2dSpriteAnimator anim = hc.GetComponent<tk2dSpriteAnimator>();
             Rigidbody2D body = hc.GetComponent<Rigidbody2D>();
@@ -287,13 +291,95 @@ namespace Stumble
             {
                 LyingClip = lying,
                 RiseClip = rise,
-                FallClip = _settings.FallAnimation ? GetFallClip(rise) : null
+                FallClip = _settings.FallAnimation ? StartFallPartway(GetFallClip(rise), hc, body, afterDash) : null,
+                TumbleFallClip = OptionalClip(anim, _settings.TumbleFallClip),
+                TumbleLandClip = OptionalClip(anim, _settings.TumbleLandClip)
             };
             _trip = trip;
             SetMenuButtonsBlocked(true);
             ResetMenuFsmTracking();
             TellOthers(TripPhase.Falling);
             hc.StartCoroutine(TripRoutine(trip));
+        }
+
+        // ---- Where the fall starts, by how fast they were going ----
+        //
+        // The faster the Knight moves, the further forward they lean, so the
+        // fall starts further in: from the first frame when walking in a walk
+        // zone like Dirtmouth (almost upright); further in when running,
+        // ending a dash or putting the Quick Map away (all leaning forward);
+        // further still when sprinting. Running and sprinting are told apart
+        // by the game's own running speed (looked up by name, with its usual
+        // value if missing).
+
+        private enum Gait { Walking, Running, Sprinting }
+
+        private static float _runSpeed = -1f;
+        private readonly Dictionary<string, tk2dSpriteAnimationClip> _fallStarts =
+            new Dictionary<string, tk2dSpriteAnimationClip>();
+
+        private static float HeroSpeedField(HeroController hc, string name, float usual)
+        {
+            FieldInfo f = typeof(HeroController).GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return f != null && f.FieldType == typeof(float) ? (float)f.GetValue(hc) : usual;
+        }
+
+        private Gait GaitOf(HeroController hc, Rigidbody2D body, bool afterDash)
+        {
+            // Dash stumbles and Quick Map stumbles (the Knight leans over as
+            // they put the map away) both use the running lean.
+            if (afterDash || IsMapWalking(hc)) return Gait.Running;
+            if (hc.cState.inWalkZone) return Gait.Walking;
+
+            if (_runSpeed < 0f) _runSpeed = HeroSpeedField(hc, "RUN_SPEED", 8.3f);
+            return Mathf.Abs(body.velocity.x) > _runSpeed * 1.1f ? Gait.Sprinting : Gait.Running;
+        }
+
+        /// <summary>
+        /// The fall with the frames for this gait left off its start (see
+        /// FallStartWalking, FallStartRunning, FallStartSprinting), always
+        /// keeping at least its last two frames.
+        /// </summary>
+        private tk2dSpriteAnimationClip StartFallPartway(tk2dSpriteAnimationClip fall, HeroController hc, Rigidbody2D body, bool afterDash)
+        {
+            if (fall == null || fall.frames == null) return fall;
+
+            Gait gait = GaitOf(hc, body, afterDash);
+            int skip = gait == Gait.Sprinting ? _settings.FallStartSprinting
+                : gait == Gait.Running ? _settings.FallStartRunning
+                : _settings.FallStartWalking;
+            skip = Mathf.Clamp(skip, 0, Mathf.Max(0, fall.frames.Length - 2));
+
+            if (_settings.DetailedLogging)
+                Log($"Tripped {(afterDash ? "ending a dash" : IsMapWalking(hc) ? "putting the map away" : gait.ToString().ToLowerInvariant())} at speed {Mathf.Abs(body.velocity.x):0.0}: the fall starts at its frame {skip + 1} of {fall.frames.Length}.");
+            if (skip == 0) return fall;
+
+            string key = $"{fall.GetHashCode()}|{skip}";
+            if (_fallStarts.TryGetValue(key, out tk2dSpriteAnimationClip cached)) return cached;
+            var clip = new tk2dSpriteAnimationClip
+            {
+                name = fall.name,
+                frames = fall.frames.Skip(skip).ToArray(),
+                fps = fall.fps,
+                loopStart = 0,
+                wrapMode = fall.wrapMode
+            };
+            _fallStarts[key] = clip;
+            return clip;
+        }
+
+        /// <summary>
+        /// One of the Knight's animations by name, or null if the setting is
+        /// blank. A name that doesn't exist is logged once with every name the
+        /// Knight has, and the trip goes on without it.
+        /// </summary>
+        private tk2dSpriteAnimationClip OptionalClip(tk2dSpriteAnimator anim, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            tk2dSpriteAnimationClip clip = anim.GetClipByName(name);
+            if (clip == null) LogClipNamesOnce(anim, name);
+            else if (_settings.DetailedLogging) LogClipFramesOnce(clip);
+            return clip;
         }
 
         // ---- Ending a trip -------------------------------------------------
@@ -318,6 +404,7 @@ namespace Stumble
 
             // Clear the trip first, so the control hooks let the calls below through.
             _trip = null;
+            SetTumbleMirror(trip, false); // ended mid-drop or mid-crash: face the right way again
             SetMenuButtonsBlocked(false);
             TellOthers(TripPhase.Up);
 

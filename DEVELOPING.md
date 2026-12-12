@@ -58,6 +58,10 @@ Every release from v0.2, the Preloaded Tinkables Update, onward needs:
 
 Common changes:
 
+- **A changed default:** existing settings files keep the old value. To
+  update them, raise `StumbleSettings.CurrentSettingsVersion` and, in
+  `UpdateFromOlderVersion`, change the value only when it still matches the
+  old default, so players' own choices are kept.
 - **A new setting:** add a field to `StumbleSettings`. It appears in the
   settings file with its default. To also show it in the menu, add an entry in
   `StumbleMenu.cs` (`MenuToggle` covers on/off options).
@@ -96,16 +100,24 @@ it to go back to the defaults.
 | FallAnimation | true | Play the stand-up animation in reverse as a fall. |
 | FallSpeed | 1.5 | How much faster than standing up the fall plays. |
 | FallSkipHolds | true | Drop held poses (repeated frames, like the kneeling pause) from the fall. |
-| FallSkipFrames | 3-15 | Frames of the stand-up animation to leave out of the fall, e.g. `6-11, 14`. |
+| FallStartWalking | 0 | Frames left off the start of the fall when tripping while walking in a walk zone like Dirtmouth: almost upright, so none. |
+| FallStartRunning | 3 | Frames left off the start of the fall when tripping while running, at the end of a dash, or walking with the Quick Map out (putting it away, the Knight leans over): already leaning, so the upright frames go. |
+| FallStartSprinting | 4 | Frames left off the start of the fall when tripping faster than running (Sprintmaster): leaning further still. |
+| FallSkipFrames | 4-15 | Frames of the stand-up animation to leave out of the fall, e.g. `6-11, 14`. |
 | SlideTime | 0.75 | Seconds the Knight keeps sliding forward after tripping, slowing to a stop. 0 turns it off. |
-| TumbleOffEdges | true | true: a slide carries the Knight off ledges and they fall in the lying pose. false: the slide stops at the edge. |
+| TumbleOffEdges | true | true: a slide carries the Knight off ledges, and they drop and crash to the floor. false: the slide stops at the edge. |
 | LandingSounds | true | Soft landing sound when a tumble drops a short way. Long falls always get the game's own heavy thud. |
 | TripThud | true | Soft thud when the Knight hits the floor on every trip. |
 | ImpactDust | true | Show the game's landing dust where the Knight hits the floor. |
 | ThudFramesEarly | 3 | Play the trip thud this many animation frames before the fall ends, to match when the body visibly lands. 0 plays it as the lying pose starts. |
 | LyingClip | Prostrate | Knight animation used while down. |
 | RiseClip | Prostrate Rise | Animation for getting up, and reversed for the fall. Blank skips both. |
+| TumbleFallClip | Collect Magical Fall | Animation while a tumble carries the Knight through the air: the game's own drop after a spell pickup (as after Vengeful Spirit). Blank keeps the lying pose in the air. |
+| TumbleLandClip | Collect Magical Land | Animation played once when a tumble lands: the crash that follows that drop. Blank goes straight to the lying pose. |
+| TumbleTransitionTime | 0.12 | Seconds for each part of the in-between frames into the drop when a tumble goes over a ledge: the rest of the fall animation to the floor (sped up), then the crash played backwards. 0 cuts straight to the drop. |
+| TumbleMirror | true | The drop and crash animations are drawn facing the other way from the Knight's others; true mirrors them while they play, so the Knight leads with their head in the direction they're moving. |
 | DetailedLogging | false | Write extra detail to `ModLog.txt` (see Log messages). |
+| SettingsVersion | 1 | Which version of the settings the file was saved with. Leave it alone: older files are brought up to date once when loaded (from v0.4: `FallSkipFrames` still at the old default `3-15` becomes `4-15`). |
 
 ### Auditioning sounds
 
@@ -141,6 +153,13 @@ that list.
   one roll for a trip when it ends, at the clumsiness level's per-dash chance.
   A trip's slide is capped a little above running speed, so dash speed doesn't
   carry into it.
+- The fall starts partway in, depending on how fast the Knight was going:
+  walking in a walk zone uses FallStartWalking; every dash stumble and
+  Quick Map stumble uses FallStartRunning; otherwise, faster than the game's
+  `RUN_SPEED` by more than 10% (Sprintmaster) uses FallStartSprinting, and
+  anything else uses FallStartRunning. At least
+  the fall's last two frames are always kept. In multiplayer, other players
+  see the whole fall.
 - Each frame's chance is scaled to how long that frame took, so trips average
   one per clumsiness interval of running at any frame rate. A stutter gets a
   proportionally bigger chance.
@@ -158,6 +177,25 @@ that list.
   told they left and came back in, so hidden areas light up and so on.
 - Gravity is left entirely to the game. If the Knight is ever held off the
   ground without falling for half a second, the trip ends and control returns.
+- Tumbling off a ledge: as soon as the Knight is in the air with no floor
+  within 0.75 units below their feet, they play TumbleFallClip, cutting the
+  fall animation short if a slide carries them over mid-fall. With floor
+  closer than that (a step or a bump), it waits until they've been in the air
+  for 0.15 s, so bumps don't count. While the drop and crash play, the Knight
+  is mirrored (TumbleMirror, by flipping their scale), and put back the moment
+  either ends, or when the trip ends. Going over, in-between frames lead into
+  the drop, each part taking TumbleTransitionTime at most: mid-fall, the rest
+  of the fall animation to its floor poses, sped up; then (or straight away,
+  if already lying) the crash played backwards, mirrored like the drop. The
+  backwards crash only uses frames drawn within 0.15 units of the height of
+  the frame it starts from (the crash's first frames are the Knight still
+  dropping, drawn higher), so it doesn't pop the Knight upward. On landing,
+  TumbleLandClip plays once, then the lying pose; getting up (alone, helped
+  or struggling) waits until it's done. A name that doesn't exist is logged
+  with every animation the Knight has, and the old lying pose is used instead.
+  In multiplayer, other games spot the drop from the fallen Knight's movement
+  (at least 0.6 units down at 4 units a second or faster, so slopes don't
+  count) and play the same two animations; no extra message is sent.
 - A room transition, death, hazard respawn, warp or scene load mid-trip ends
   the trip: the Knight is put back the way they'd be if they'd never tripped and
   the game runs its sequence.
@@ -267,6 +305,9 @@ Always written:
 Only with DetailedLogging on:
 
 - the stand-up animation's frame list (see Fine-tuning the fall);
+- each trip's gait and speed, and which frame of the fall it starts at;
+- the frame lists of the tumble animations (TumbleFallClip, TumbleLandClip),
+  once each per session, with how high each frame is drawn;
 - menu buttons this game version doesn't have (so there's nothing to block);
 - what the Knight lands on, once per object per session (names it and lists
   what it's made of, plus every other object around their feet);

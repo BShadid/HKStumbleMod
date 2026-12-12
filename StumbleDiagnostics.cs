@@ -135,6 +135,26 @@ namespace Stumble
             }
         }
 
+        private readonly HashSet<string> _loggedClipFrames = new HashSet<string>();
+
+        /// <summary>
+        /// With DetailedLogging on: writes one of the Knight's animations to
+        /// ModLog.txt once per session (frame count, speed, how it ends, and
+        /// each frame's sprite), to see what a configured clip looks like.
+        /// </summary>
+        private void LogClipFramesOnce(tk2dSpriteAnimationClip clip)
+        {
+            if (clip == null || clip.frames == null || !_loggedClipFrames.Add(clip.name)) return;
+
+            Log($"\"{clip.name}\" has {clip.frames.Length} frames at {clip.fps} fps ({clip.wrapMode}):");
+            for (int i = 0; i < clip.frames.Length; i++)
+            {
+                tk2dSpriteAnimationFrame f = clip.frames[i];
+                bool repeat = i > 0 && SameSprite(f, clip.frames[i - 1]);
+                Log($"  Frame {i + 1}: {SpriteName(f)}, bottom at {SpriteBottom(f):0.00}{(repeat ? "  (same as previous)" : "")}");
+            }
+        }
+
         private static string SpriteName(tk2dSpriteAnimationFrame f)
         {
             var defs = f.spriteCollection != null ? f.spriteCollection.spriteDefinitions : null;

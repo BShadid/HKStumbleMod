@@ -220,6 +220,27 @@ namespace Stumble
                 StrugglePending = false;
                 StruggleClip = null;
             }
+
+            // Tumbling off a ledge, worked out here from how their Knight
+            // moves (see ShowTumble): where they were last frame, whether
+            // they're on the way down and from where, whether that's a real
+            // drop, and the crash while it plays.
+            public bool HasLastY;
+            public float LastY;
+            public bool Descending;
+            public float DropStartY;
+            public float DropStartTime;
+            public float LastDownTime;
+            public bool Dropping;
+            public tk2dSpriteAnimationClip TumbleLand;
+
+            public void EndDrop()
+            {
+                HasLastY = false;
+                Descending = false;
+                Dropping = false;
+                TumbleLand = null;
+            }
         }
         private readonly Dictionary<ushort, RemoteState> _remote = new Dictionary<ushort, RemoteState>();
 
@@ -363,8 +384,10 @@ namespace Stumble
                     // Not here (or gone quiet): start over when they're back.
                     state.Shown = TripPhase.Up;
                     state.FallClip = null;
+                    state.EndDrop();
                     continue;
                 }
+                if (state.Phase != TripPhase.Lying) state.EndDrop();
 
                 switch (state.Phase)
                 {
@@ -388,6 +411,10 @@ namespace Stumble
 
                     case TripPhase.Lying:
                         state.Shown = TripPhase.Lying;
+
+                        // Dropping off a ledge, or the crash on landing: those play out first.
+                        if (ShowTumble(state, anim)) break;
+
                         if (state.LiftSeconds > 0f)
                         {
                             // Being lifted: the lift stops at the kneel by itself.
@@ -436,6 +463,84 @@ namespace Stumble
                         break;
                 }
             }
+        }
+
+        private const float DropStep = 0.01f;      // a move down smaller than this isn't descending
+        private const float LandedAfter = 0.12f;   // seconds without moving down that count as landed
+        private const float MinDrop = 0.6f;        // how far down before it's a drop off a ledge
+        private const float MinDropSpeed = 4f;     // and how fast, so a slope doesn't count
+
+        /// <summary>
+        /// Another player's Knight tumbling off a ledge while down: their game
+        /// sends nothing extra for it, so it's worked out here from their
+        /// Knight's movement (HKMP keeps it in place). Falling far and fast
+        /// enough shows the drop animation; stopping shows the crash once.
+        /// Returns true while showing either, so nothing else plays over it.
+        /// </summary>
+        private bool ShowTumble(RemoteState s, tk2dSpriteAnimator anim)
+        {
+            float y = anim.transform.position.y;
+            float now = Time.time;
+            bool landed = false;
+
+            if (!s.HasLastY)
+            {
+                s.HasLastY = true;
+                s.LastY = y;
+            }
+            else if (y < s.LastY - DropStep)
+            {
+                if (!s.Descending)
+                {
+                    s.Descending = true;
+                    s.DropStartY = s.LastY;
+                    s.DropStartTime = now;
+                }
+                s.LastDownTime = now;
+            }
+            else if (s.Descending && now - s.LastDownTime > LandedAfter)
+            {
+                s.Descending = false;
+                landed = s.Dropping;
+                s.Dropping = false;
+            }
+            s.LastY = y;
+
+            if (s.Descending && !s.Dropping)
+            {
+                float drop = s.DropStartY - y;
+                float elapsed = Mathf.Max(now - s.DropStartTime, 0.01f);
+                if (drop >= MinDrop && drop / elapsed >= MinDropSpeed) s.Dropping = true;
+            }
+
+            if (s.Dropping)
+            {
+                tk2dSpriteAnimationClip fall = _mod.RemoteTumbleFallClip(anim);
+                if (fall != null)
+                {
+                    if (anim.CurrentClip != fall) anim.Play(fall);
+                    s.TumbleLand = null;
+                    return true;
+                }
+            }
+
+            if (landed)
+            {
+                tk2dSpriteAnimationClip land = _mod.RemoteTumbleLandClip(anim);
+                if (land != null)
+                {
+                    anim.Play(land);
+                    s.TumbleLand = land;
+                    return true;
+                }
+            }
+
+            if (s.TumbleLand != null)
+            {
+                if (anim.CurrentClip == s.TumbleLand && anim.Playing) return true;
+                s.TumbleLand = null;
+            }
+            return false;
         }
 
         private void HoldLyingPose(tk2dSpriteAnimator anim)

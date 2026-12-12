@@ -34,6 +34,16 @@ namespace Stumble
         // the mod assumes they're stuck and hands control back.
         private const float MaxStuckInAirTime = 0.5f;
 
+        // How long the Knight must be in the air before a tumble switches to
+        // the drop animation, so bumps in the floor don't count. Matches the
+        // shortest drop that gets a landing sound.
+        private const float TumbleAirTime = 0.15f;
+
+        // Floor closer than this below the feet makes leaving the ground a
+        // step or a bump, which waits TumbleAirTime before counting as a drop.
+        // With no floor that close, it's a ledge and the drop starts at once.
+        private const float BumpDepth = 0.75f;
+
         // How far below the Knight to look for water while they're falling, so
         // the trip ends just before they touch it.
         private const float WaterLookahead = 0.6f;
@@ -80,6 +90,17 @@ namespace Stumble
             public tk2dSpriteAnimationClip LiftClip; // multiplayer: being lifted by a helper, or null
             public ushort LiftHelper;     // which player is lifting them
             public tk2dSpriteAnimationClip StruggleClip; // multiplayer: struggling to get up, or null
+
+            // Tumbling off a ledge (see UpdateTumblePose).
+            public tk2dSpriteAnimationClip TumbleFallClip; // the drop through the air, or null
+            public tk2dSpriteAnimationClip TumbleLandClip; // the crash on landing, or null
+            public bool Tumbling;         // in the drop pose right now
+            public tk2dSpriteAnimationClip LandingClip; // the crash, while it plays out
+            public bool TumbleMirrored;   // the Knight is mirrored for the drop or crash (see SetTumbleMirror)
+            public tk2dSpriteAnimationClip TumbleIntro; // in-between frames into the drop, while they play
+            public tk2dSpriteAnimationClip TumbleIntroNext; // and the ones after them, if any
+            public bool TumbleIntroNextMirrored;
+            public float FallElapsed;     // how far into the fall animation (for where a tumble picks up from)
             public bool ThudPlayed;       // this trip's thud has played (the mod's or the game's)
             public float AirTime;         // seconds in the air in the current drop
             public bool GameSawFlight;    // the game noticed the Knight leave the ground
@@ -151,6 +172,12 @@ namespace Stumble
                 {
                     if (!TickDown(t)) yield break;
 
+                    // Slid off a ledge mid-fall: skip the rest of the fall and
+                    // drop (the lying stage below handles the drop and landing,
+                    // picking up from here).
+                    t.FallElapsed = elapsed;
+                    if (InTumbleDrop(t)) break;
+
                     // Tripped while walking with the map out: the game plays
                     // its own put-the-map-away animation over the fall. Let it
                     // finish (cutting it short can leave the map half-closed),
@@ -179,7 +206,7 @@ namespace Stumble
             // Lie there until the player tries to move again. Any slide left
             // over from the fall finishes here, and if the Knight went over a
             // ledge they keep falling in this pose until they land.
-            t.Anim.Play(t.LyingClip);
+            if (!UpdateTumblePose(t)) t.Anim.Play(t.LyingClip);
             t.Lying = true;
             TellOthers(TripPhase.Lying);
 
@@ -204,9 +231,14 @@ namespace Stumble
                     t.Anim.Play(t.LyingClip);
                 }
 
+                // Dropping off a ledge, or the crash on landing: those play out
+                // first.
+                if (UpdateTumblePose(t))
+                {
+                }
                 // Multiplayer: another player is holding Up next to them, so
                 // they're being lifted (the lift stops at the kneel by itself).
-                if (t.LiftClip != null)
+                else if (t.LiftClip != null)
                 {
                     if (t.Anim.CurrentClip != t.LiftClip) t.Anim.Play(t.LiftClip);
                 }
@@ -229,13 +261,15 @@ namespace Stumble
                 // once the minimum time is up. WasPressed (not IsPressed) so
                 // holding the direction you were running in doesn't instantly
                 // stand you back up.
+                // Not mid-drop or mid-crash, either.
+                bool settled = t.Grounded && !t.Tumbling && t.LandingClip == null;
                 bool pressed = MovePressedThisFrame();
                 bool waitOver = t.TimeDown >= MinLieTimeNow();
-                if (!t.ExternalHold && t.Grounded && (t.HelpedUp || (waitOver && pressed))) break;
+                if (!t.ExternalHold && settled && (t.HelpedUp || (waitOver && pressed))) break;
 
                 // Multiplayer: trying to get up before the wait is over is a
                 // struggle, which everyone in the room sees.
-                if (pressed && !waitOver && CanStruggle && !t.ExternalHold && t.Grounded) StartStruggle(t);
+                if (pressed && !waitOver && CanStruggle && !t.ExternalHold && settled) StartStruggle(t);
 
                 yield return null;
             }
@@ -273,6 +307,247 @@ namespace Stumble
 
             EndTrip(t, TripEnd.StandUp);
             ReenterNewAreas(t);
+        }
+
+        /// <summary>
+        /// Dropping off a ledge, with a drop animation to show: in the air with
+        /// no floor just below (a ledge: straight away), or in the air for
+        /// TumbleAirTime (a step down, or a drop that started near a wall).
+        /// </summary>
+        private bool InTumbleDrop(ActiveTrip t)
+        {
+            if (t.TumbleFallClip == null || t.Grounded) return false;
+            return t.AirTime >= TumbleAirTime || !FloorBelow(t, BumpDepth);
+        }
+
+        /// <summary>Floor within this distance below any part of the Knight's feet.</summary>
+        private bool FloorBelow(ActiveTrip t, float depth)
+        {
+            Bounds b = t.Collider.bounds;
+            float y = b.min.y + 0.05f;
+            float inset = Mathf.Min(0.05f, b.extents.x);
+            foreach (float x in new[] { b.min.x + inset, b.center.x, b.max.x - inset })
+            {
+                if (Physics2D.Raycast(new Vector2(x, y), Vector2.down, depth + 0.05f, TerrainMask).collider != null)
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The drop and crash animations are drawn facing the other way from
+        /// the Knight's other animations, so while they play the Knight is
+        /// mirrored (TumbleMirror) and leads with their head in the direction
+        /// they're moving, as they then lie. Undone as soon as either ends,
+        /// and by EndTrip if the trip ends mid-drop.
+        /// </summary>
+        private void SetTumbleMirror(ActiveTrip t, bool on)
+        {
+            on = on && _settings.TumbleMirror;
+            if (t.TumbleMirrored == on || t.Hero == null) return;
+            Vector3 scale = t.Hero.transform.localScale;
+            scale.x = -scale.x;
+            t.Hero.transform.localScale = scale;
+            t.TumbleMirrored = on;
+        }
+
+        /// <summary>
+        /// The game's own drop and crash for a tumble off a ledge, the ones the
+        /// Knight plays after a spell pickup: the drop while in the air, the
+        /// crash once on landing, then the lying pose. Returns true while it's
+        /// showing one of them, so nothing else plays over it.
+        /// </summary>
+        private bool UpdateTumblePose(ActiveTrip t)
+        {
+            if (InTumbleDrop(t))
+            {
+                // Going over: first the in-between frames from standing or
+                // lying, then the drop.
+                if (!t.Tumbling)
+                {
+                    t.Tumbling = true;
+                    t.LandingClip = null;
+                    t.TumbleIntro = TumbleIntro(t, out bool introMirrored);
+                    if (t.TumbleIntro != null)
+                    {
+                        SetTumbleMirror(t, introMirrored);
+                        t.Anim.Play(t.TumbleIntro);
+                        return true;
+                    }
+                }
+                if (t.TumbleIntro != null)
+                {
+                    if (t.Anim.CurrentClip == t.TumbleIntro && t.Anim.Playing) return true;
+
+                    // That part's done: on to the next, if there is one.
+                    t.TumbleIntro = t.TumbleIntroNext;
+                    t.TumbleIntroNext = null;
+                    if (t.TumbleIntro != null)
+                    {
+                        SetTumbleMirror(t, t.TumbleIntroNextMirrored);
+                        t.Anim.Play(t.TumbleIntro);
+                        return true;
+                    }
+                }
+
+                SetTumbleMirror(t, true);
+                if (t.Anim.CurrentClip != t.TumbleFallClip) t.Anim.Play(t.TumbleFallClip);
+                return true;
+            }
+
+            // Just landed from a drop: the crash, once.
+            if (t.Tumbling && t.Grounded)
+            {
+                t.Tumbling = false;
+                t.TumbleIntro = null;
+                t.TumbleIntroNext = null;
+                if (t.TumbleLandClip == null)
+                {
+                    SetTumbleMirror(t, false);
+                    return false;
+                }
+                t.LandingClip = t.TumbleLandClip;
+                SetTumbleMirror(t, true); // in case it landed before the drop itself started
+                t.Anim.Play(t.TumbleLandClip);
+                return true;
+            }
+            if (t.Tumbling) return true;
+
+            // The crash plays out before anything else takes over.
+            if (t.LandingClip != null)
+            {
+                if (t.Anim.CurrentClip == t.LandingClip && t.Anim.Playing) return true;
+                t.LandingClip = null;
+            }
+            SetTumbleMirror(t, false);
+            return false;
+        }
+
+        // ---- In-between frames into the drop ----
+        //
+        // Already flat on the floor: the crash played backwards, which peels
+        // the Knight off the floor into the drop pose. Still falling over: the
+        // rest of the fall, all the way to the floor poses, sped up, then the
+        // same peel. Each part takes TumbleTransitionTime at most.
+        //
+        // The crash's first frames are the Knight still dropping, drawn above
+        // where they hit the floor, so played backwards they'd pop the Knight
+        // upward. The peel only uses the frames drawn near floor level.
+
+        // How much higher than the frame it starts from a crash frame may be
+        // drawn and still be used in the peel.
+        private const float LiftOffMaxRise = 0.15f;
+
+        private readonly Dictionary<string, tk2dSpriteAnimationClip> _tumbleClips =
+            new Dictionary<string, tk2dSpriteAnimationClip>();
+
+        /// <summary>
+        /// The first in-between frames for going over a ledge from where the
+        /// Knight is now, or null for none; any that follow are left in
+        /// TumbleIntroNext. <paramref name="mirrored"/> says whether the first
+        /// need mirroring like the drop (the crash's frames do; the fall's
+        /// don't).
+        /// </summary>
+        private tk2dSpriteAnimationClip TumbleIntro(ActiveTrip t, out bool mirrored)
+        {
+            mirrored = false;
+            t.TumbleIntroNext = null;
+            float seconds = _settings.TumbleTransitionTime;
+            if (seconds <= 0f) return null;
+
+            tk2dSpriteAnimationClip peel = t.TumbleLandClip != null ? LiftOffClip(t.TumbleLandClip, seconds) : null;
+
+            // Mid-fall: the rest of the fall to the floor, then the peel.
+            if (!t.Lying && t.FallClip != null && t.Anim.CurrentClip == t.FallClip)
+            {
+                tk2dSpriteAnimationClip rest = RestOfFall(t, seconds);
+                if (rest != null)
+                {
+                    t.TumbleIntroNext = peel;
+                    t.TumbleIntroNextMirrored = true;
+                    return rest;
+                }
+            }
+
+            // Flat on the floor: just the peel.
+            mirrored = true;
+            return peel;
+        }
+
+        /// <summary>
+        /// The fall animation from where it is now to its end (the floor
+        /// poses), sped up to take at most the given seconds. Null if it's
+        /// already finished.
+        /// </summary>
+        private tk2dSpriteAnimationClip RestOfFall(ActiveTrip t, float seconds)
+        {
+            tk2dSpriteAnimationClip fall = t.FallClip;
+            if (fall.frames == null || fall.fps <= 0f) return null;
+
+            int from = Mathf.Clamp(Mathf.FloorToInt(t.FallElapsed * fall.fps), 0, fall.frames.Length);
+            int count = fall.frames.Length - from;
+            if (count <= 0) return null;
+
+            var frames = new tk2dSpriteAnimationFrame[count];
+            System.Array.Copy(fall.frames, from, frames, 0, count);
+            return new tk2dSpriteAnimationClip
+            {
+                name = "Tumble Topple",
+                frames = frames,
+                fps = Mathf.Max(fall.fps, count / seconds),
+                loopStart = 0,
+                wrapMode = tk2dSpriteAnimationClip.WrapMode.Once
+            };
+        }
+
+        /// <summary>
+        /// The crash played backwards, from lying flat up into the drop pose,
+        /// over the given seconds: only the frames drawn near floor level (see
+        /// LiftOffMaxRise). Null if there are none.
+        /// </summary>
+        private tk2dSpriteAnimationClip LiftOffClip(tk2dSpriteAnimationClip land, float seconds)
+        {
+            if (land.frames == null || land.frames.Length == 0) return null;
+            string key = $"liftoff|{land.GetHashCode()}|{seconds:0.000}";
+            if (_tumbleClips.TryGetValue(key, out tk2dSpriteAnimationClip cached)) return cached;
+
+            var frames = new List<tk2dSpriteAnimationFrame>();
+            float floor = SpriteBottom(land.frames[land.frames.Length - 1]);
+            for (int i = land.frames.Length - 1; i >= 0; i--)
+            {
+                if (SpriteBottom(land.frames[i]) > floor + LiftOffMaxRise) break;
+                frames.Add(land.frames[i]);
+            }
+
+            tk2dSpriteAnimationClip clip = null;
+            if (frames.Count > 0)
+            {
+                clip = new tk2dSpriteAnimationClip
+                {
+                    name = "Tumble Lift-off",
+                    frames = frames.ToArray(),
+                    fps = Mathf.Max(land.fps, frames.Count / seconds),
+                    loopStart = 0,
+                    wrapMode = tk2dSpriteAnimationClip.WrapMode.Once
+                };
+            }
+            _tumbleClips[key] = clip;
+            return clip;
+        }
+
+        /// <summary>
+        /// The lowest point of a frame's sprite, relative to the Knight (the
+        /// bottom of its drawn shape). 0 if it can't be read.
+        /// </summary>
+        private static float SpriteBottom(tk2dSpriteAnimationFrame f)
+        {
+            var defs = f.spriteCollection != null ? f.spriteCollection.spriteDefinitions : null;
+            if (defs == null || f.spriteId < 0 || f.spriteId >= defs.Length || defs[f.spriteId] == null) return 0f;
+            Vector3[] positions = defs[f.spriteId].positions;
+            if (positions == null || positions.Length == 0) return 0f;
+            float bottom = float.MaxValue;
+            foreach (Vector3 p in positions) bottom = Mathf.Min(bottom, p.y);
+            return bottom;
         }
 
         /// <summary>

@@ -19,7 +19,11 @@ To install by hand, download `Stumble.zip` from the
 - They can trip whenever they're walking or running along the ground, and
   when they finish a dash on the ground.
 - They slide forward with their momentum, fall, and stay down until you press
-  left or right once again.
+  left or right once again. Slide off a ledge and they flop through the air
+  and crash to the floor, just as they do after picking up a spell.
+
+  ![Whoa.](stumble-ledge.gif)
+
 - Getting hit while they're down knocks them back as usual.
 - With the Mantis Claw, they can lose their grip as they catch a wall, or
   while clinging to one. A spark marks the spot. They drop off and can't grab

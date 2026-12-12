@@ -110,7 +110,29 @@ namespace Stumble
         /// "6-11, 14". Numbers match the frame list written to ModLog.txt
         /// (with DetailedLogging on).
         /// </summary>
-        public string FallSkipFrames = "3-15";
+        public string FallSkipFrames = "4-15";
+
+        /// <summary>
+        /// Frames to leave off the start of the fall when the Knight trips
+        /// while walking in a walk zone like Dirtmouth. They walk almost
+        /// upright, so the fall starts from its first frame.
+        /// </summary>
+        public int FallStartWalking = 0;
+
+        /// <summary>
+        /// Frames to leave off the start of the fall when the Knight trips
+        /// while running, at the end of a dash, or walking with the Quick Map
+        /// out (putting it away, they lean over the same way). The first
+        /// frames are upright, and they already lean forward.
+        /// </summary>
+        public int FallStartRunning = 3;
+
+        /// <summary>
+        /// Frames to leave off the start of the fall when the Knight trips
+        /// while sprinting (faster than running, as with Sprintmaster), when
+        /// they lean further forward still.
+        /// </summary>
+        public int FallStartSprinting = 4;
 
         /// <summary>
         /// Seconds the Knight keeps sliding forward after tripping, slowing to
@@ -119,8 +141,9 @@ namespace Stumble
         public float SlideTime = 0.75f;
 
         /// <summary>
-        /// True: a slide carries the Knight off ledges and they fall in the
-        /// lying pose. False: the slide stops at the edge.
+        /// True: a slide carries the Knight off ledges, and they drop and crash
+        /// to the floor (TumbleFallClip, TumbleLandClip). False: the slide
+        /// stops at the edge.
         /// </summary>
         public bool TumbleOffEdges = true;
 
@@ -150,15 +173,66 @@ namespace Stumble
         public string RiseClip = "Prostrate Rise";
 
         /// <summary>
+        /// Knight animation played while a tumble carries them through the air:
+        /// the game's own drop after a spell pickup (as after Vengeful Spirit in
+        /// the Ancestral Mound). Blank keeps the lying pose in the air.
+        /// </summary>
+        public string TumbleFallClip = "Collect Magical Fall";
+
+        /// <summary>
+        /// Knight animation played once when a tumble lands: the game's own
+        /// crash to the floor that follows that drop. Blank goes straight to
+        /// the lying pose.
+        /// </summary>
+        public string TumbleLandClip = "Collect Magical Land";
+
+        /// <summary>
+        /// The drop and crash animations are drawn facing the other way from
+        /// the Knight's other animations. True mirrors them while they play, so
+        /// the Knight leads with their head in the direction they're moving.
+        /// </summary>
+        public bool TumbleMirror = true;
+
+        /// <summary>
+        /// Seconds for each part of the in-between frames into the drop when a
+        /// tumble goes over a ledge: the rest of the fall to the floor, and the
+        /// crash played backwards (peeling the Knight up into the drop). 0 cuts
+        /// straight to the drop.
+        /// </summary>
+        public float TumbleTransitionTime = 0.12f;
+
+        /// <summary>
         /// Write extra detail to ModLog.txt: the stand-up animation's frame
         /// list, what the Knight lands on, and areas re-entered after a trip.
         /// Warnings and important events are always logged.
         /// </summary>
         public bool DetailedLogging = false;
 
+        /// <summary>
+        /// Which version of these settings the file was saved with, so older
+        /// files can be brought up to date once. Leave it alone.
+        /// </summary>
+        public int SettingsVersion = 0;
+
+        /// <summary>The version written to the settings file on save.</summary>
+        public const int CurrentSettingsVersion = 1;
+
+        /// <summary>
+        /// Brings a settings file from an older version up to date: a default
+        /// that changed is updated only if the file still has the old default,
+        /// so values players chose themselves are kept.
+        /// </summary>
+        private void UpdateFromOlderVersion()
+        {
+            // v0.4 put the third stand-up frame back into the fall.
+            if (SettingsVersion < 1 && FallSkipFrames == "3-15") FallSkipFrames = "4-15";
+            SettingsVersion = CurrentSettingsVersion;
+        }
+
         /// <summary>Keeps hand-edited values in a safe range.</summary>
         public void Validate()
         {
+            UpdateFromOlderVersion();
             KnightClumsiness = ClumsinessLevels[ClumsinessIndex()];
             WallClumsiness = WallClumsinessLevels[WallClumsinessIndex()];
             SlipNoGrabTime = Mathf.Clamp(SlipNoGrabTime, 0.05f, 5f);
@@ -172,8 +246,14 @@ namespace Stumble
             SlideTime = Mathf.Clamp(SlideTime, 0f, 2f);
             ThudFramesEarly = Mathf.Clamp(ThudFramesEarly, 0, 30);
             if (FallSkipFrames == null) FallSkipFrames = "";
+            FallStartWalking = Mathf.Clamp(FallStartWalking, 0, 30);
+            FallStartRunning = Mathf.Clamp(FallStartRunning, 0, 30);
+            FallStartSprinting = Mathf.Clamp(FallStartSprinting, 0, 30);
             if (LyingClip == null) LyingClip = "";
             if (RiseClip == null) RiseClip = "";
+            if (TumbleFallClip == null) TumbleFallClip = "";
+            TumbleTransitionTime = Mathf.Clamp(TumbleTransitionTime, 0f, 1f);
+            if (TumbleLandClip == null) TumbleLandClip = "";
         }
 
         // Methods rather than properties, so they aren't written to the

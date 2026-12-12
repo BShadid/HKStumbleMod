@@ -120,6 +120,12 @@ namespace Stumble
         internal tk2dSpriteAnimationClip RemoteLyingClip(tk2dSpriteAnimator anim) =>
             string.IsNullOrEmpty(_settings.LyingClip) ? null : anim.GetClipByName(_settings.LyingClip);
 
+        internal tk2dSpriteAnimationClip RemoteTumbleFallClip(tk2dSpriteAnimator anim) =>
+            string.IsNullOrEmpty(_settings.TumbleFallClip) ? null : anim.GetClipByName(_settings.TumbleFallClip);
+
+        internal tk2dSpriteAnimationClip RemoteTumbleLandClip(tk2dSpriteAnimator anim) =>
+            string.IsNullOrEmpty(_settings.TumbleLandClip) ? null : anim.GetClipByName(_settings.TumbleLandClip);
+
         internal tk2dSpriteAnimationClip RemoteRiseClip(tk2dSpriteAnimator anim) =>
             string.IsNullOrEmpty(_settings.RiseClip) ? null : anim.GetClipByName(_settings.RiseClip);
 
